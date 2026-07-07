@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Mini Battle Royale - Boss Update</title>
+    <style>
+        body {
+            margin: 0;
+            background-color: #222;
+            color: white;
+            font-family: Arial, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            overflow: hidden;
+            touch-action: none;
+        }
+        #hud {
+            display: flex;
+            justify-content: space-between;
+            width: 100%;
+            max-width: 400px;
+            font-size: 16px;
+            font-weight: bold;
+            margin-bottom: 5px;
+            padding: 0 5px;
+            box-sizing: border-box;
+        }
+        #canvas-container {
+            position: relative;
+            max-width: 100%;
+            max-height: 65vh;
+        }
+        canvas {
+            border: 2px solid #555;
+            background-color: #33a133;
+            display: block;
+        }
+        /* Menu de Pausa Superior */
+        #pause-screen {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background-color: rgba(0,0,0,0.7);
+            display: none;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            font-size: 24px;
+            font-weight: bold;
+        }
+        #btnPauseToggle {
+            background: #555;
+            border: 1px solid white;
+            color: white;
+            padding: 5px 10px;
+            border-radius: 5px;
+            font-size: 14px;
+        }
+        /* Controles Inferiores */
+        #controls-container {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            width: 100%;
+            max-width: 500px;
+            height: 140px;
+            padding: 0 20px;
+            box-sizing: border-box;
+        }
+        #joystick-base {
+            width: 90px;
+            height: 90px;
+            background-color: rgba(255, 255, 255, 0.2);
+            border: 2px solid rgba(255, 255, 255, 0.5);
+            border-radius: 50%;
+            position: relative;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        #joystick-stick {
+            width: 40px;
+            height: 40px;
+            background-color: rgba(255, 255, 255, 0.7);
+            border-radius: 50%;
+            position: absolute;
+        }
+        #btnShoot {
+            width: 75px;
+            height: 75px;
+            background-color: rgba(255, 0, 0, 0.6);
+            border: 2px solid white;
+            border-radius: 50%;
+            color: white;
+            font-weight: bold;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            user-select: none;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="hud">
+        <div>Abates: <span id="abates">0</span>/10</div>
+        <div>💰 Moedas: <span id="moedas">0</span></div>
+        <button id="btnPauseToggle">PAUSAR</button>
+    </div>
+
+    <div id="canvas-container">
+        <canvas id="gameCanvas" width="400" height="400"></canvas>
+        <div id="pause-screen">JOGO PAUSADO<br><span style="font-size:14px; font-weight:normal; margin-top:10px;">Toque em 'CONTINUAR' para voltar</span></div>
+    </div>
+
+    <div id="controls-container">
+        <div id="joystick-base">
+            <div id="joystick-stick" style="left: calc(50% - 20px); top: calc(50% - 20px);"></div>
+        </div>
+        <div id="btnShoot">TIRO</div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById("gameCanvas");
+        const ctx = canvas.getContext("2d");
+        const txtAbates = document.getElementById("abates");
+        const txtMoedas = document.getElementById("moedas");
+        const pauseScreen = document.getElementById("pause-screen");
+        const btnPause = document.getElementById("btnPauseToggle");
+
+        let isPaused = false;
+
+        // Configurações do Jogador
+        const player = { x: 200, y: 250, size: 20, speed: 3, vida: 100, maxVida: 100, abates: 0, moedas: 0, angle: 0 };
+        
+        const bullets = [];
+        const enemyBullets = [];
+        const enemies = [];
+        
+        // Controle de Ondas / Inimigos
+        let totalEnemiesSpawned = 0;
+        let spawnTimer = 0;
+        const maxNormalEnemies = 10;
+        
+        // Estado do Chefe (Boss)
+        let boss = null;
+        let bossTargetCorner = 0; // 0: topo-esq, 1: topo-dir, 2: baixo-dir, 3: baixo-esq
+        let bossMoveTimer = 0;
+        let bossShootTimer = 0;
+
+        // --- PAUSA ---
+        btnPause.addEventListener("click", () => {
+            isPaused = !isPaused;
+            if (isPaused) {
+                pauseScreen.style.display = "flex";
+                btnPause.innerText = "CONTINUAR";
+            } else {
+                pauseScreen.style.display = "none";
+                btnPause.innerText = "PAUSAR";
+            }
+        });
+
+        // --- JOYSTICK ---
+        const base = document.getElementById("joystick-base");
+        const stick = document.getElementById("joystick-stick");
+        let joystickInput = { x: 0, y: 0 };
+        let joystickActive = false;
+
+        base.addEventListener("touchstart", (e) => { if(!isPaused) { joystickActive = true; handleJoystickMove(e.touches[0]); } });
+        window.addEventListener("touchmove", (e) => {
+            if (!joystickActive || isPaused) return;
+            for (let touch of e.touches) {
+                const rect = base.getBoundingClientRect();
+                if (Math.hypot(touch.clientX - (rect.left + rect.width/2), touch.clientY - (rect.top + rect.height/2)) < 120) {
+                    handleJoystickMove(touch); break;
+                }
+            }
+        });
+        window.addEventListener("touchend", () => {
+            joystickActive = false;
+            stick.style.left = "calc(50% - 20px)"; stick.style.top = "calc(50% - 20px)";
+            joystickInput = { x: 0, y: 0 };
+        });
+
+        function handleJoystickMove(touch) {
+            const rect = base.getBoundingClientRect();
+            const centerX = rect.left + rect.width / 2; const centerY = rect.top + rect.height / 2;
+            let deltaX = touch.clientX - centerX; let deltaY = touch.clientY - centerY;
+            const distance = Math.hypot(deltaX, deltaY); const maxRadius = rect.width / 2;
+
+            if (distance > maxRadius) { deltaX = (deltaX / distance) * maxRadius; deltaY = (deltaY / distance) * maxRadius; }
+            stick.style.left = `${rect.width / 2 + deltaX - 20}px`; stick.style.top = `${rect.height / 2 + deltaY - 20}px`;
+            joystickInput.x = deltaX / maxRadius; joystickInput.y = deltaY / maxRadius;
+        }
+
+        // Botão Atirar
+        document.getElementById("btnShoot").addEventListener("touchstart", (e) => {
+            e.preventDefault();
+            if(!isPaused) atirarJogador();
+        });
+
+        function atirarJogador() {
+            bullets.push({ x: player.x, y: player.y, dx: Math.cos(player.angle) * 6, dy: Math.sin(player.angle) * 6, size: 4 });
+        }
+
+        function spawnInimigosDeDoisEmDois() {
+            if (totalEnemiesSpawned >= maxNormalEnemies || boss !== null) return;
+            
+            for (let i = 0; i < 2; i++) {
+                if (totalEnemiesSpawned < maxNormalEnemies) {
+                    let x = Math.random() > 0.5 ? 20 : canvas.width - 20;
+                    let y = Math.random() * (canvas.height - 50) + 20;
+                    enemies.push({ x, y, size: 26, speed: 1.2, vida: 1 }); // Aumentado o tamanho
+                    totalEnemiesSpawned++;
+                }
+            }
+        }
+
+        function iniciarBoss() {
+            boss = {
+                x: canvas.width / 2,
+                y: 50,
+                size: 55, // Muito maior
+                speed: 2,
+                vida: 200, // Dobro da vida base
+                maxVida: 200
+            };
+        }
+
+        function reiniciarJogo() {
+            player.vida = 100; player.abates = 0; player.moedas = 0;
+            player.x = 200; player.y = 250; player.angle = 0;
+            enemies.length = 0; bullets.length = 0; enemyBullets.length = 0;
+            totalEnemiesSpawned = 0; spawnTimer = 0; boss = null;
+            if(isPaused) btnPause.click();
+        }
+
+        function update() {
+            if (isPaused) return;
+
+            if (player.vida <= 0) {
+                alert(`Eliminado! Recompensa final: 💰 ${player.moedas} moedas.`);
+                reiniciarJogo(); return;
+            }
+
+            // Movimento jogador
+            player.x += joystickInput.x * player.speed; player.y += joystickInput.y * player.speed;
+            if (joystickInput.x !== 0 || joystickInput.y !== 0) player.angle = Math.atan2(joystickInput.y, joystickInput.x);
+            player.x = Math.max(10, Math.min(canvas.width - 10, player.x));
+            player.y = Math.max(10, Math.min(canvas.height - 10, player.y));
+
+            // Atualizar Projéteis do Jogador
+            bullets.forEach((b, bIdx) => {
+                b.x += b.dx; b.y += b.dy;
+                if (b.x < 0 || b.x > canvas.width || b.y < 0 || b.y > canvas.height) bullets.splice(bIdx, 1);
+            });
+
+            // Atualizar Projéteis do Chefe
+            enemyBullets.forEach((eb, ebIdx) => {
+                eb.x += eb.dx; eb.y += eb.dy;
+                if (Math.hypot(player.x - eb.x, player.y - eb.y) < player.size/2 + eb.size) {
+                    player.vida -= 15; // Dano do tiro do chefe
+                    enemyBullets.splice(ebIdx, 1);
+                }
+                if (eb.x < 0 || eb.x > canvas.width || eb.y < 0 || eb.y > canvas.height) enemyBullets.splice(ebIdx, 1);
+            });
+
+            // Cronômetro para aparecimento de inimigos comuns (A cada ~4 segundos)
+            if (totalEnemiesSpawned < maxNormalEnemies) {
+                spawnTimer++;
+                if (spawnTimer > 240 || totalEnemiesSpawned === 0) {
+                    spawnInimigosDeDoisEmDois();
+                    spawnTimer = 0;
+                }
+            }
+
+            // Ativar Chefe após derrotar os 10 comuns
+            if (player.abates === maxNormalEnemies && boss === null && enemies.length === 0) {
+                iniciarBoss();
+            }
+
+            // Lógica dos Inimigos Normais
+            enemies.forEach((enemy, eIdx) => {
+                const angle = Math.atan2(player.y - enemy.y, player.x - enemy.x);
+                enemy.x += Math.cos(angle) * enemy.speed; enemy.y += Math.sin(angle) * enemy.speed;
+
+                if (Math.hypot(player.x - enemy.x, player.y - enemy.y) < player.size/2 + enemy.size/2) player.vida -= 0.6;
+
+                bullets.forEach((bullet, bIdx) => {
+                    if (Math.hypot(bullet.x - enemy.x, bullet.y - enemy.y) < enemy.size/2 + bullet.size) {
+                        enemies.splice(eIdx, 1);
+                        bullets.splice(bIdx, 1);
+                        player.abates++;
+                        player.moedas += Math.floor(Math.random() * 5) + 5; // Moedas ganhas
+                    }
+                });
+            });
+
+            // Lógica do Chefe Final
+            if (boss !== null) {
+                // Movendo-se de canto a canto
+                const corners = [
+                    {x: 40, y: 40},                  // Canto Superior Esquerdo
+                    {x: canvas.width - 40, y: 40},   // Canto Superior Direito
+                    {x: canvas.width - 40, y: 200},  // Meio Lateral Direito
+                    {x: 40, y: 200}                  // Meio Lateral Esquerdo
+                ];
+                let target = corners[bossTargetCorner];
+                let distToTarget = Math.hypot(target.x - boss.x, target.y - boss.y);
+                
+                if (distToTarget < 10) {
+                    bossTargetCorner = (bossTargetCorner + 1) % corners.length;
+                } else {
+                    let angleToCorner = Math.atan2(target.y - boss.y, target.x - boss.x);
+                    boss.x += Math.cos(angleToCorner) * boss.speed;
+                    boss.y += Math.sin(angleToCorner) * boss.speed;
+                }
+
+                // Tiros do Chefe (A cada 1,5 segundos)
+                bossShootTimer++;
+                if (bossShootTimer > 90) {
+                    let angleToPlayer = Math.atan2(player.y - boss.y, player.x - boss.x);
+                    enemyBullets.push({ x: boss.x, y: boss.y, dx: Math.cos(angleToPlayer) * 4, dy: Math.sin(angleToPlayer) * 4, size: 6 });
+                    bossShootTimer = 0;
+                }
+
+                // Colisão direta com o Chefe
+                if (Math.hypot(player.x - boss.x, player.y - boss.y) < player.size/2 + boss.size/2) player.vida -= 1.5;
+
+                // Receber tiros do jogador
+                bullets.forEach((bullet, bIdx) => {
+                    if (Math.hypot(bullet.x - boss.x, bullet.y - boss.y) < boss.size/2 + bullet.size) {
+                        bullets.splice(bIdx, 1);
+                        boss.vida -= 10;
+                        if (boss.vida <= 0) {
+                            player.moedas += 100; // Grande bônus
+                            alert("🏆 VITÓRIA! Você derrotou o Grande Chefe e garantiu o Booyah! Moedas Totais: " + player.moedas);
+                            reiniciarJogo();
+                        }
+                    }
+                });
+            }
+
+            txtAbates.innerText = player.abates;
+            txtMoedas.innerText = player.moedas;
+        }
+
+        function draw() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            // Desenhar Jogador
+            ctx.save(); ctx.translate(player.x, player.y); ctx.rotate(player.angle);
+            ctx.fillStyle = "#00ff00"; ctx.fillRect(-player.size/2, -player.size/2, player.size, player.size);
+            ctx.fillStyle = "#000"; ctx.fillRect(player.size/4, -player.size/3, 4, 4); ctx.fillRect(player.size/4, player.size/6, 4, 4);
+            ctx.restore();
+
+            // Desenhar Barra de Vida do Jogador
+            const barWidth = 30; const barHeight = 5;
+            ctx.fillStyle = "#550000"; ctx.fillRect(player.x - barWidth/2, player.y - player.size - 5, barWidth, barHeight);
+            ctx.fillStyle = player.vida > 40 ? "#00ff00" : "#ffff00";
+            ctx.fillRect(player.x - barWidth/2, player.y - player.size - 5, (player.vida / player.maxVida) * barWidth, barHeight);
+
+            // Desenhar Tiros do Jogador (Amarelos)
+            ctx.fillStyle = "#ffff00";
+            bullets.forEach(b => { ctx.beginPath(); ctx.arc(b.x, b.y, b.size, 0, Math.PI * 2); ctx.fill(); });
+
+            // Desenhar Tiros do Chefe (Esferas Roxas)
+            ctx.fillStyle = "#9400d3";
+            enemyBullets.forEach(eb => { ctx.beginPath(); ctx.arc(eb.x, eb.y, eb.size, 0, Math.PI * 2); ctx.fill(); });
+
+            // Desenhar Inimigos Bonitinhos (Amarelos com Rosto)
+            enemies.forEach(e => {
+                ctx.fillStyle = "#ffd700"; // Amarelo ouro
+                ctx.beginPath(); ctx.arc(e.x, e.y, e.size/2, 0, Math.PI * 2); ctx.fill();
+                // Olhos simples
+                ctx.fillStyle = "#000";
+                ctx.fillRect(e.x - 5, e.y - 5, 3, 3); ctx.fillRect(e.x + 2, e.y - 5, 3, 3);
+                // Sorriso
+                ctx.beginPath(); ctx.arc(e.x, e.y + 2, 4, 0, Math.PI); ctx.stroke();
+            });
+
+            // Desenhar Chefe (Visual Vermelho Chifrudo Estilo Demônio)
+            if (boss !== null) {
+                ctx.fillStyle = "#cc0000"; // Corpo Vermelho Escuro
+                ctx.beginPath(); ctx.arc(boss.x, boss.y, boss.size/2, 0, Math.PI * 2); ctx.fill();
+                // Chifres
+                ctx.fillStyle = "#000000";
+                ctx.beginPath(); ctx.moveTo(boss.x - 15, boss.y - 20); ctx.lineTo(boss.x - 25, boss.y - 40); ctx.lineTo(boss.x - 5, boss.y - 24); ctx.fill();
+                ctx.beginPath(); ctx.moveTo(boss.x + 15, boss.y - 20); ctx.lineTo(boss.x + 25, boss.y - 40); ctx.lineTo(boss.x + 5, boss.y - 24); ctx.fill();
+                // Olhos brilhantes amarelos
+                ctx.fillStyle = "#ffff00";
+                ctx.beginPath(); ctx.arc(boss.x - 10, boss.y - 5, 5, 0, Math.PI * 2); ctx.fill();
+                ctx.beginPath(); ctx.arc(boss.x + 10, boss.y - 5, 5, 0, Math.PI * 2); ctx.fill();
+                // Expressão brava
+                ctx.strokeStyle = "#000"; ctx.lineWidth = 2;
+                ctx.beginPath(); ctx.moveTo(boss.x - 12, boss.y + 12); ctx.lineTo(boss.x + 12, boss.y + 12); ctx.stroke();
+
+                // Barra de Vida do Chefe Gigante no topo
+                ctx.fillStyle = "#333"; ctx.fillRect(100, 15, 200, 10);
+                ctx.fillStyle = "#ff0000"; ctx.fillRect(100, 15, (boss.vida / boss.maxVida) * 200, 10);
+            }
+        }
+
+        function loop() { update(); draw(); requestAnimationFrame(loop); }
+        loop();
+    </script>
+</body>
+</html>
